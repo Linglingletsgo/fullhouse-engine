@@ -10,6 +10,13 @@ RANK_VALUE = {rank: 14 - index for index, rank in enumerate(RANKS)}
 PREMIUM = {"AA", "KK", "QQ", "JJ", "TT", "AKs", "AKo", "AQs"}
 STRONG = {"AQo", "AJs", "ATs", "KQs", "KQo", "KJs", "QJs", "JTs", "99", "88"}
 SPECULATIVE = {"T9s", "98s", "87s", "76s", "65s", "54s", "QTs", "KTs", "A9s"}
+RFI_NOTATION = {
+    "LJ": (17.6, "66+,A3s+,K8s+,Q9s+,J9s+,T9s,ATo+,KJo+,QJo"),
+    "HJ": (21.4, "55+,A2s+,K6s+,Q9s+,J9s+,T9s,98s,87s,76s,ATo+,KTo+,QTo+"),
+    "CO": (27.8, "33+,A2s+,K3s+,Q6s+,J8s+,T7s+,97s+,87s,76s,A8o+,KTo+,QTo+,JTo"),
+    "BTN": (43.5, "33+,A2s+,K2s+,Q3s+,J4s+,T6s+,96s+,85s+,75s+,64s+,53s+,A4o+,K8o+,Q9o+,J9o+,T8o+,98o"),
+    "SB": (62.3, "22+,A2s+,K2s+,Q2s+,J2s+,T3s+,94s+,84s+,74s+,63s+,53s+,43s,A2o+,K4o+,Q5o+,J7o+,T7o+,96o+,86o+,76o"),
+}
 
 
 def build_blueprint():
@@ -37,6 +44,7 @@ def build_blueprint():
             "combo_count": combo_count,
         },
         "preflop": preflop,
+        "rfi_ranges": _build_rfi_ranges(),
         "postflop_thresholds": {
             "flop": {"value_bet": 0.78, "continue": 0.42, "semi_bluff": 0.34},
             "turn": {"value_bet": 0.80, "continue": 0.46, "semi_bluff": 0.38},
@@ -61,6 +69,54 @@ def _entry_for_hand(hand, combos):
         "call_threshold": round(max(0.12, 0.72 - strength * 0.52), 4),
         "three_bet_threshold": round(max(0.05, 0.88 - strength * 0.62), 4),
     }
+
+
+def _build_rfi_ranges():
+    ranges = {}
+    for position, (percent, notation) in RFI_NOTATION.items():
+        hands = sorted(_expand_range(notation), key=_hand_sort_key)
+        ranges[position] = {
+            "percent": percent,
+            "source": "PokerCoaching 6-max 100bb implementable RFI range",
+            "notation": notation,
+            "hands": hands,
+        }
+    return ranges
+
+
+def _expand_range(notation):
+    hands = set()
+    for raw_token in notation.split(","):
+        token = raw_token.strip()
+        if not token:
+            continue
+        if token.endswith("+"):
+            hands.update(_expand_plus_token(token[:-1]))
+        else:
+            hands.add(token)
+    return hands
+
+
+def _expand_plus_token(token):
+    if len(token) == 2 and token[0] == token[1]:
+        start_index = RANKS.index(token[0])
+        return {rank + rank for rank in RANKS[:start_index + 1]}
+    if len(token) == 3 and token[2] in {"s", "o"}:
+        high, low, suitedness = token[0], token[1], token[2]
+        high_index = RANKS.index(high)
+        low_index = RANKS.index(low)
+        return {
+            high + candidate + suitedness
+            for candidate in RANKS[high_index + 1:low_index + 1]
+        }
+    return {token}
+
+
+def _hand_sort_key(hand):
+    high = RANK_VALUE.get(hand[0], 0)
+    low = RANK_VALUE.get(hand[1], 0)
+    suitedness = 2 if len(hand) == 2 else (1 if hand.endswith("s") else 0)
+    return (-high, -low, -suitedness, hand)
 
 
 def _strength(hand):

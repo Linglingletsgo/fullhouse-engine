@@ -125,6 +125,47 @@ def test_preflop_strength_uses_loaded_blueprint_data():
     assert bot._preflop_strength("72o") == bot.BLUEPRINT["preflop"]["72o"]["strength"]
 
 
+def test_position_label_is_inferred_from_blinds():
+    bot = load_bot()
+    state = base_state(
+        seat_to_act=2,
+        action_log=[
+            {"seat": 4, "action": "small_blind", "amount": 50},
+            {"seat": 5, "action": "big_blind", "amount": 100},
+        ],
+        players=[
+            {"seat": 0, "bot_id": "p0", "stack": 9900, "state": "active", "is_folded": False, "is_all_in": False, "bet_this_street": 0, "hole_cards": None},
+            {"seat": 1, "bot_id": "p1", "stack": 9900, "state": "active", "is_folded": False, "is_all_in": False, "bet_this_street": 0, "hole_cards": None},
+            {"seat": 2, "bot_id": "hero", "stack": 9900, "state": "active", "is_folded": False, "is_all_in": False, "bet_this_street": 0, "hole_cards": None},
+            {"seat": 3, "bot_id": "p3", "stack": 9900, "state": "active", "is_folded": False, "is_all_in": False, "bet_this_street": 0, "hole_cards": None},
+            {"seat": 4, "bot_id": "p4", "stack": 9950, "state": "active", "is_folded": False, "is_all_in": False, "bet_this_street": 50, "hole_cards": None},
+            {"seat": 5, "bot_id": "p5", "stack": 9900, "state": "active", "is_folded": False, "is_all_in": False, "bet_this_street": 100, "hole_cards": None},
+        ],
+    )
+    assert bot._position_label(state) == "CO"
+
+
+def test_lj_uses_tight_gto_rfi_range_first_in():
+    bot = load_bot()
+    state = base_state(
+        your_cards=["Ks", "7s"],
+        amount_owed=0,
+        current_bet=0,
+        min_raise_to=100,
+        can_check=True,
+        seat_to_act=0,
+        action_log=[
+            {"seat": 4, "action": "small_blind", "amount": 50},
+            {"seat": 5, "action": "big_blind", "amount": 100},
+        ],
+        players=[
+            {"seat": seat, "bot_id": "p%d" % seat, "stack": 9900, "state": "active", "is_folded": False, "is_all_in": False, "bet_this_street": 0, "hole_cards": None}
+            for seat in range(6)
+        ],
+    )
+    assert bot.decide(state)["action"] == "check"
+
+
 def test_weak_river_pair_folds_to_large_bet():
     bot = load_bot()
     state = base_state(
@@ -136,6 +177,42 @@ def test_weak_river_pair_folds_to_large_bet():
         can_check=False,
         your_cards=["3c", "4d"],
         your_stack=6800,
+        pot=4000,
+        action_log=[],
+    )
+    assert bot.decide(state)["action"] == "fold"
+
+
+def test_top_pair_folds_to_river_overbet_when_not_short():
+    bot = load_bot()
+    state = base_state(
+        street="river",
+        community_cards=["Kd", "9s", "6c", "2h", "3d"],
+        current_bet=9000,
+        min_raise_to=18000,
+        amount_owed=9000,
+        can_check=False,
+        your_cards=["Ac", "Kh"],
+        your_stack=12000,
+        your_bet_this_street=0,
+        pot=5000,
+        action_log=[],
+    )
+    assert bot.decide(state)["action"] == "fold"
+
+
+def test_bottom_pair_folds_to_half_pot_river_bet_without_maniac_read():
+    bot = load_bot()
+    state = base_state(
+        street="river",
+        community_cards=["7s", "Td", "2h", "Kc", "5d"],
+        current_bet=2000,
+        min_raise_to=4000,
+        amount_owed=2000,
+        can_check=False,
+        your_cards=["2c", "3d"],
+        your_stack=6000,
+        your_bet_this_street=0,
         pot=4000,
         action_log=[],
     )

@@ -52,6 +52,19 @@ def test_blueprint_builder_covers_all_starting_combos():
     assert "river" in blueprint["postflop_thresholds"]
 
 
+def test_blueprint_includes_position_based_rfi_ranges():
+    module = load_module(ROOT / "tools" / "generate_blueprint.py", "generate_blueprint")
+    ranges = module.build_blueprint()["rfi_ranges"]
+
+    assert ranges["LJ"]["percent"] == 17.6
+    assert "K8s" in ranges["LJ"]["hands"]
+    assert "K7s" not in ranges["LJ"]["hands"]
+    assert "Q9o" in ranges["BTN"]["hands"]
+    assert "Q8o" not in ranges["BTN"]["hands"]
+    assert "K4o" in ranges["SB"]["hands"]
+    assert "72o" not in ranges["SB"]["hands"]
+
+
 def test_benchmark_opponents_return_legal_actions():
     opponent_dir = ROOT / "bots" / "benchmark"
     bot_files = sorted(opponent_dir.glob("*/bot.py"))
@@ -64,3 +77,13 @@ def test_benchmark_opponents_return_legal_actions():
         assert action.get("action") in VALID_ACTIONS
         if action["action"] == "raise":
             assert isinstance(action.get("amount"), int)
+
+
+def test_sweep_configs_are_named_and_have_environment_overrides():
+    module = load_module(ROOT / "tools" / "sweep_parameters.py", "sweep_parameters")
+    configs = module.sweep_configs()
+
+    assert len(configs) >= 3
+    assert all("name" in config for config in configs)
+    assert all("env" in config for config in configs)
+    assert any(config["env"].get("DOMINIC_RFI_EXPLOIT_FOLD_RATE") == "0.35" for config in configs)

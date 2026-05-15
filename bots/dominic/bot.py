@@ -30,6 +30,9 @@ def _load_blueprint():
 
 
 BLUEPRINT = _load_blueprint()
+RFI_EXPLOIT_FOLD_RATE = float(os.environ.get("DOMINIC_RFI_EXPLOIT_FOLD_RATE", "0.30"))
+RIVER_PAIR_OVERBET_FOLD_AGGRESSION = float(os.environ.get("DOMINIC_RIVER_PAIR_OVERBET_FOLD_AGGRESSION", "0.70"))
+RIVER_WEAK_PAIR_FOLD_AGGRESSION = float(os.environ.get("DOMINIC_RIVER_WEAK_PAIR_FOLD_AGGRESSION", "0.55"))
 
 
 def decide(game_state):
@@ -64,6 +67,7 @@ def _preflop_policy(state, profile):
     pot = max(1, int(state.get("pot") or 1))
     stack = int(state.get("your_stack") or 0)
     active = _active_player_count(state)
+    position_label = _position_label(state)
     position = _position_score(state)
     aggression = profile["aggression"]
     fold_rate = profile["fold_rate"]
@@ -85,8 +89,11 @@ def _preflop_policy(state, profile):
         return _check_or_fold(state)
 
     if owed == 0:
+        if position_label == "BB" and strength < 0.88:
+            return {"action": "check"}
+        in_rfi_range = _in_rfi_range(hand, position_label)
         open_cutoff = 0.47 - 0.10 * position - 0.08 * fold_rate
-        if strength >= open_cutoff:
+        if in_rfi_range or (fold_rate > RFI_EXPLOIT_FOLD_RATE and strength >= open_cutoff):
             size = 2.25 + min(1.0, active / 6.0)
             return {"action": "raise", "amount": _raise_to(state, size)}
         return {"action": "check"}
@@ -108,6 +115,7 @@ def _preflop_policy(state, profile):
 
 def _postflop_policy(state, profile):
     made = _made_hand_score(state.get("your_cards", []), state.get("community_cards", []))
+    made_profile = _made_hand_profile(state.get("your_cards", []), state.get("community_cards", []))
     texture = _board_texture(state.get("community_cards", []))
     draw = _draw_score(state.get("your_cards", []), state.get("community_cards", []))
     owed = int(state.get("amount_owed") or 0)
@@ -136,6 +144,16 @@ def _postflop_policy(state, profile):
     price = owed / float(pot + owed)
     risk_adjustment = 0.07 * aggression + (0.05 if street == "river" else 0.0)
     continue_threshold = price + 0.10 + risk_adjustment
+
+    if street == "river" and made_profile["category"] == "one_pair":
+        if owed >= pot * 0.75 and aggression < RIVER_PAIR_OVERBET_FOLD_AGGRESSION:
+            return {"action": "fold"}
+        if (
+            made_profile["pair_rank"] < made_profile["top_board_rank"]
+            and owed >= pot * 0.45
+            and aggression < RIVER_WEAK_PAIR_FOLD_AGGRESSION
+        ):
+            return {"action": "fold"}
 
     if equity_proxy >= 0.84 and owed <= pot * 1.5:
         return {"action": "raise", "amount": _street_bet(state, 1.05)}
@@ -310,6 +328,37 @@ def _made_hand_score(hole_cards, board_cards):
     return 0.16 + high / 70.0
 
 
+def _made_hand_profile(hole_cards, board_cards):
+    cards = list(hole_cards or []) + list(board_cards or [])
+    if not cards:
+        return {"category": "high_card", "pair_rank": 0, "top_board_rank": 0}
+    ranks = [card[0] for card in cards]
+    suits = [card[1] for card in cards]
+    counts = sorted([ranks.count(rank) for rank in set(ranks)], reverse=True)
+    board_ranks = [card[0] for card in board_cards or []]
+    top_board_rank = max([RANK_VALUE.get(rank, 0) for rank in board_ranks] or [0])
+    is_flush = bool(suits) and max(suits.count(suit) for suit in set(suits)) >= 5
+    is_straight = _has_straight(ranks)
+    if is_flush and is_straight:
+        return {"category": "straight_flush", "pair_rank": 0, "top_board_rank": top_board_rank}
+    if counts[0] == 4:
+        return {"category": "quads", "pair_rank": 0, "top_board_rank": top_board_rank}
+    if counts[0] == 3 and len(counts) > 1 and counts[1] >= 2:
+        return {"category": "full_house", "pair_rank": 0, "top_board_rank": top_board_rank}
+    if is_flush:
+        return {"category": "flush", "pair_rank": 0, "top_board_rank": top_board_rank}
+    if is_straight:
+        return {"category": "straight", "pair_rank": 0, "top_board_rank": top_board_rank}
+    if counts[0] == 3:
+        return {"category": "trips", "pair_rank": 0, "top_board_rank": top_board_rank}
+    pair_ranks = [RANK_VALUE.get(rank, 0) for rank in set(ranks) if ranks.count(rank) == 2]
+    if len(pair_ranks) >= 2:
+        return {"category": "two_pair", "pair_rank": max(pair_ranks), "top_board_rank": top_board_rank}
+    if len(pair_ranks) == 1:
+        return {"category": "one_pair", "pair_rank": pair_ranks[0], "top_board_rank": top_board_rank}
+    return {"category": "high_card", "pair_rank": 0, "top_board_rank": top_board_rank}
+
+
 def _draw_score(hole_cards, board_cards):
     if len(board_cards or []) >= 5:
         return 0.0
@@ -360,7 +409,52 @@ def _active_player_count(state):
     return max(2, sum(1 for player in players if not player.get("is_folded") and player.get("stack", 0) >= 0))
 
 
+def _position_label(state):
+    players = state.get("players") or []
+    n_players = max(2, len(players))
+    seat = int(state.get("seat_to_act") or 0)
+    sb_seat, bb_seat = _blind_seats(state)
+    if sb_seat is None or bb_seat is None:
+        labels = ["LJ", "HJ", "CO", "BTN", "SB", "BB"][-n_players:]
+        index = min(len(labels) - 1, max(0, int(_position_score_from_seat(seat, n_players) * (len(labels) - 1))))
+        return labels[index]
+
+    order = [((bb_seat + offset) % n_players) for offset in range(1, n_players + 1)]
+    labels = ["LJ", "HJ", "CO", "BTN", "SB", "BB"][-n_players:]
+    try:
+        return labels[order.index(seat)]
+    except ValueError:
+        return "BTN"
+
+
+def _blind_seats(state):
+    sb_seat = None
+    bb_seat = None
+    for action in state.get("action_log") or []:
+        if action.get("action") == "small_blind":
+            sb_seat = int(action.get("seat"))
+        elif action.get("action") == "big_blind":
+            bb_seat = int(action.get("seat"))
+    return sb_seat, bb_seat
+
+
 def _position_score(state):
+    label = _position_label(state)
+    scores = {"LJ": 0.0, "HJ": 0.2, "CO": 0.45, "BTN": 0.75, "SB": 0.55, "BB": 0.35}
+    if label in scores:
+        return scores[label]
+    return _position_score_from_seat(int(state.get("seat_to_act") or 0), max(2, len(state.get("players") or [])))
+
+
+def _position_score_from_seat(seat, n_players):
+    return _clamp(seat / float(max(1, n_players - 1)), 0.0, 1.0)
+
+
+def _in_rfi_range(hand, position_label):
+    return hand in set(BLUEPRINT.get("rfi_ranges", {}).get(position_label, {}).get("hands", []))
+
+
+def _legacy_position_score(state):
     players = state.get("players") or []
     seat = int(state.get("seat_to_act") or 0)
     n_players = max(2, len(players))
